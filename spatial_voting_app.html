@@ -1,0 +1,518 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spatial Voting Model</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: Georgia, serif;
+  background: #f0ede8;
+  color: #222;
+  padding: 24px 20px 60px;
+  line-height: 1.65;
+  min-width: 720px;
+}
+.page-title { max-width: 980px; margin: 0 auto 18px; text-align: center; }
+.page-title h1 { font-size: 21px; font-weight: bold; color: #111; }
+.page-title p  { font-size: 13px; color: #666; margin-top: 4px; }
+
+/* Controls */
+.controls {
+  max-width: 980px; margin: 0 auto 14px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.mode-tabs { display: flex; border: 1px solid #bbb; border-radius: 5px; overflow: hidden; }
+.mode-tab {
+  padding: 7px 22px; font-size: 13px; font-family: Georgia, serif;
+  border: none; cursor: pointer; background: white; color: #888;
+  transition: background 0.12s, color 0.12s;
+}
+.mode-tab.active { background: #2e3450; color: white; font-weight: bold; }
+.mode-tab:not(.active):hover { background: #f0ede8; color: #555; }
+.ctrl-btn {
+  padding: 7px 15px; font-size: 12px; font-family: Georgia, serif;
+  border: 1px solid #ccc; border-radius: 4px; background: white; color: #888; cursor: pointer;
+}
+.ctrl-btn:hover { border-color: #aaa; color: #555; }
+.ctrl-btn:disabled { opacity: 0.4; cursor: default; }
+.ctrl-hint { font-size: 11.5px; color: #aaa; margin-left: 4px; }
+
+/* Layout */
+.app-layout {
+  max-width: 980px; margin: 0 auto;
+  display: flex; gap: 20px; align-items: flex-start;
+}
+.canvas-wrap { flex-shrink: 0; }
+#canvas { display: block; border-radius: 4px; cursor: crosshair; box-shadow: 0 2px 8px rgba(0,0,0,0.12); }
+
+/* Right panel */
+.right-panel { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.panel-card { background: white; border: 1px solid #ccc; border-radius: 6px; padding: 15px 17px; }
+.panel-title { font-size: 13px; font-weight: bold; color: #111; margin-bottom: 10px; padding-bottom: 7px; border-bottom: 1px solid #eee; }
+.panel-hint { font-size: 12px; color: #aaa; font-style: italic; }
+
+/* Voter ranking rows */
+.vrk-row { margin-bottom: 9px; }
+.vrk-row:last-child { margin-bottom: 0; }
+.vrk-label { font-size: 11.5px; font-weight: bold; color: #555; margin-bottom: 4px; }
+.vrk-chain { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.c-chip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 50%;
+  font-size: 11px; font-weight: bold; color: white; flex-shrink: 0;
+}
+.c-chip-sm {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%;
+  font-size: 10px; font-weight: bold; color: white; flex-shrink: 0;
+}
+.rk-arrow { color: #ccc; font-size: 13px; line-height: 1; }
+
+/* Pairwise */
+.pw-row { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: 12px; }
+.pw-row:last-child { margin-bottom: 0; }
+.pw-score { color: #aaa; font-size: 11px; }
+
+.cond-result { margin-top: 11px; padding-top: 10px; border-top: 1px solid #eee; font-size: 12.5px; }
+.cond-winner-txt { color: #1b5e20; font-weight: bold; }
+.cond-cycle-txt  { color: #e65100; font-weight: bold; }
+.cond-none-txt   { color: #aaa; font-style: italic; }
+.cond-chain { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+.cy-arr { color: #ccc; font-size: 13px; }
+.cond-note { font-size: 11.5px; color: #777; margin-top: 5px; }
+</style>
+</head>
+<body>
+
+<div class="page-title">
+  <h1>Spatial Voting Model</h1>
+  <p>Place candidates and voters — voters rank candidates by proximity &nbsp;·&nbsp; Hover over a voter to see indifference circles</p>
+</div>
+
+<div class="controls">
+  <div class="mode-tabs">
+    <button class="mode-tab active" id="tab-cand"  onclick="setMode('candidate')">Add Candidate</button>
+    <button class="mode-tab"        id="tab-voter" onclick="setMode('voter')">Add Voter</button>
+  </div>
+  <button class="ctrl-btn" id="undo-btn" onclick="undoLast()" disabled>Undo</button>
+  <button class="ctrl-btn" onclick="clearAll()">Clear All</button>
+  <span class="ctrl-hint" id="ctrl-hint">Click on the canvas to place a candidate · Drag to move · Right-click to delete</span>
+</div>
+
+<div class="app-layout">
+  <div class="canvas-wrap">
+    <canvas id="canvas" width="540" height="540"></canvas>
+  </div>
+  <div class="right-panel" id="right-panel"></div>
+</div>
+
+<script>
+'use strict';
+
+const canvas = document.getElementById('canvas');
+const ctx    = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const M = 42;                        // margin
+const DW = W - 2*M, DH = H - 2*M;  // draw area (square: 456×456)
+
+// ── Coordinate transforms ──────────────────────────────────────────────────
+// Math coords: (0,0) = bottom-left, (1,1) = top-right
+function toCanvas(x, y) { return [M + x*DW, H - M - y*DH]; }
+function fromCanvas(px, py) {
+  return [
+    Math.max(0, Math.min(1, (px - M) / DW)),
+    Math.max(0, Math.min(1, (H - M - py) / DH))
+  ];
+}
+function inDrawArea(px, py) {
+  return px >= M && px <= M+DW && py >= M && py <= M+DH;
+}
+
+// ── Constants ──────────────────────────────────────────────────────────────
+const CAND_COLORS  = ['#3949ab','#c62828','#2e7d32','#e65100','#6a1b9a','#00695c','#1565c0','#827717'];
+const CAND_LABELS  = 'ABCDEFGH';
+const CAND_R = 14, VOTER_R = 8, HIT_PAD = 5;
+
+// ── State ──────────────────────────────────────────────────────────────────
+let candidates  = [];
+let voters      = [];
+let mode        = 'candidate';
+let dragTarget  = null;   // { type, index }
+let hoverTarget = null;   // { type, index } — for indifference circles
+let history     = [];     // { type } for undo
+
+// ── Mode & controls ────────────────────────────────────────────────────────
+function setMode(m) {
+  mode = m;
+  document.getElementById('tab-cand').classList.toggle('active',  m === 'candidate');
+  document.getElementById('tab-voter').classList.toggle('active', m === 'voter');
+  document.getElementById('ctrl-hint').textContent = m === 'candidate'
+    ? 'Click to place a candidate · Drag to move · Right-click to delete'
+    : 'Click to place a voter · Drag to move · Right-click to delete';
+}
+
+function clearAll() {
+  candidates = []; voters = []; history = [];
+  refresh();
+}
+
+function undoLast() {
+  const last = history.pop();
+  if (!last) return;
+  if (last.type === 'candidate') candidates.pop();
+  else                           voters.pop();
+  refresh();
+}
+
+function syncUndoBtn() {
+  document.getElementById('undo-btn').disabled = history.length === 0;
+}
+
+// ── Hit detection ──────────────────────────────────────────────────────────
+function hitTest(px, py) {
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const [cx, cy] = toCanvas(candidates[i].x, candidates[i].y);
+    if (Math.hypot(px-cx, py-cy) <= CAND_R + HIT_PAD) return { type: 'candidate', index: i };
+  }
+  for (let i = voters.length - 1; i >= 0; i--) {
+    const [cx, cy] = toCanvas(voters[i].x, voters[i].y);
+    if (Math.hypot(px-cx, py-cy) <= VOTER_R + HIT_PAD + 8) return { type: 'voter', index: i };
+  }
+  return null;
+}
+
+// ── Mouse ──────────────────────────────────────────────────────────────────
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  const { left, top } = canvas.getBoundingClientRect();
+  const hit = hitTest(e.clientX - left, e.clientY - top);
+  if (!hit) return;
+  if (hit.type === 'candidate') candidates.splice(hit.index, 1);
+  else                          voters.splice(hit.index, 1);
+  hoverTarget = null;
+  refresh();
+});
+
+canvas.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  const { left, top } = canvas.getBoundingClientRect();
+  const px = e.clientX - left, py = e.clientY - top;
+  const hit = hitTest(px, py);
+  if (hit) {
+    dragTarget = hit;
+    canvas.style.cursor = 'grabbing';
+    return;
+  }
+  if (!inDrawArea(px, py)) return;
+  const [x, y] = fromCanvas(px, py);
+  if (mode === 'candidate' && candidates.length < CAND_LABELS.length) {
+    candidates.push({ x, y });
+    history.push({ type: 'candidate' });
+  } else if (mode === 'voter') {
+    voters.push({ x, y });
+    history.push({ type: 'voter' });
+  }
+  refresh();
+});
+
+canvas.addEventListener('mousemove', e => {
+  const { left, top } = canvas.getBoundingClientRect();
+  const px = e.clientX - left, py = e.clientY - top;
+
+  if (dragTarget) {
+    const [x, y] = fromCanvas(px, py);
+    if (dragTarget.type === 'candidate') { candidates[dragTarget.index].x = x; candidates[dragTarget.index].y = y; }
+    else                                 { voters[dragTarget.index].x = x;     voters[dragTarget.index].y = y; }
+    refresh();
+    return;
+  }
+
+  const hit = hitTest(px, py);
+  const prevType  = hoverTarget?.type,  prevIdx  = hoverTarget?.index;
+  hoverTarget = hit;
+  canvas.style.cursor = hit ? 'grab' : 'crosshair';
+  if (hit?.type !== prevType || hit?.index !== prevIdx) draw(); // only redraw on hover change
+});
+
+canvas.addEventListener('mouseup',    () => { dragTarget = null; canvas.style.cursor = 'crosshair'; });
+canvas.addEventListener('mouseleave', () => { dragTarget = null; hoverTarget = null; draw(); });
+
+// Touch passthrough
+['touchstart','touchmove','touchend'].forEach(type => {
+  canvas.addEventListener(type, e => {
+    e.preventDefault();
+    const t = e.touches[0] || e.changedTouches[0];
+    const evType = type === 'touchstart' ? 'mousedown' : type === 'touchmove' ? 'mousemove' : 'mouseup';
+    canvas.dispatchEvent(new MouseEvent(evType, { clientX: t.clientX, clientY: t.clientY, button: 0, bubbles: true }));
+  }, { passive: false });
+});
+
+// ── Rankings ───────────────────────────────────────────────────────────────
+function getVoterRankings(voter) {
+  return candidates
+    .map((c, ci) => ({ ci, dist: Math.hypot(c.x - voter.x, c.y - voter.y) }))
+    .sort((a, b) => a.dist - b.dist);
+}
+
+function getPairwise() {
+  const n = candidates.length;
+  if (n < 2 || voters.length < 1) return null;
+  const beats = Array.from({length: n}, () => []);
+  const pairs = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i+1; j < n; j++) {
+      let wi = 0, wj = 0;
+      voters.forEach(v => {
+        const di = Math.hypot(v.x - candidates[i].x, v.y - candidates[i].y);
+        const dj = Math.hypot(v.x - candidates[j].x, v.y - candidates[j].y);
+        if (di < dj) wi++;
+        else if (dj < di) wj++;
+      });
+      let winner = null;
+      if (wi > wj) { winner = i; beats[i].push(j); }
+      else if (wj > wi) { winner = j; beats[j].push(i); }
+      pairs.push({ i, j, wi, wj, winner });
+    }
+  }
+  const condorcetWinner = [...Array(n).keys()].find(k => beats[k].length === n-1) ?? null;
+  return { pairs, beats, condorcetWinner, n };
+}
+
+// ── Drawing ────────────────────────────────────────────────────────────────
+function hexRgb(hex) {
+  return [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16)];
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Draw area background
+  ctx.fillStyle = '#f9f9f7';
+  ctx.fillRect(M, M, DW, DH);
+
+  // Grid
+  ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach(t => {
+    ctx.strokeStyle = t === 0.5 ? '#ddddd8' : '#ebebе7';
+    [[toCanvas(t,0), toCanvas(t,1)], [toCanvas(0,t), toCanvas(1,t)]].forEach(([p1,p2]) => {
+      ctx.beginPath(); ctx.moveTo(...p1); ctx.lineTo(...p2); ctx.stroke();
+    });
+  });
+
+  // Perpendicular bisectors between candidate pairs
+  if (candidates.length >= 2) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(M, M, DW, DH); ctx.clip();
+    for (let i = 0; i < candidates.length; i++) {
+      for (let j = i+1; j < candidates.length; j++) {
+        const a = candidates[i], b = candidates[j];
+        const mx = (a.x+b.x)/2, my = (a.y+b.y)/2;
+        const nx = a.y-b.y, ny = b.x-a.x; // perpendicular direction
+        const sc = 8; // extend far beyond canvas
+        const p1 = toCanvas(mx + nx*sc, my + ny*sc);
+        const p2 = toCanvas(mx - nx*sc, my - ny*sc);
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(130,130,155,0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([5,5]);
+        ctx.moveTo(...p1); ctx.lineTo(...p2); ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // 45-degree line
+  ctx.save();
+  ctx.beginPath(); ctx.rect(M, M, DW, DH); ctx.clip();
+  const [lx1,ly1] = toCanvas(0,0), [lx2,ly2] = toCanvas(1,1);
+  ctx.beginPath();
+  ctx.strokeStyle = '#a0a0b0';
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([10, 6]);
+  ctx.moveTo(lx1, ly1); ctx.lineTo(lx2, ly2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // 45° label (rotated, offset from center of line)
+  ctx.save();
+  const midX = (lx1+lx2)/2, midY = (ly1+ly2)/2;
+  ctx.translate(midX - 18, midY - 18);
+  ctx.rotate(-Math.PI / 4);
+  ctx.font = '11px Georgia, serif';
+  ctx.fillStyle = '#a0a0b0';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('45°', 0, 0);
+  ctx.restore();
+
+  // Draw area border
+  ctx.strokeStyle = '#c5c5be';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(M, M, DW, DH);
+
+  // Axis labels
+  ctx.font = '11px Georgia, serif';
+  ctx.fillStyle = '#c0bdb8';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillText('Dimension 1 →', M + DW/2, H - 6);
+  ctx.save();
+  ctx.translate(13, M + DH/2);
+  ctx.rotate(-Math.PI/2);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('Dimension 2 →', 0, 0);
+  ctx.restore();
+
+  // Hover: indifference circles around hovered voter
+  if (hoverTarget?.type === 'voter' && !dragTarget) {
+    const voter = voters[hoverTarget.index];
+    if (voter) {
+      ctx.save();
+      ctx.beginPath(); ctx.rect(M, M, DW, DH); ctx.clip();
+      const [vpx, vpy] = toCanvas(voter.x, voter.y);
+      candidates.forEach((c, ci) => {
+        const radiusPx = Math.hypot(c.x - voter.x, c.y - voter.y) * DW;
+        const [r,g,b]  = hexRgb(CAND_COLORS[ci % CAND_COLORS.length]);
+        ctx.beginPath();
+        ctx.arc(vpx, vpy, radiusPx, 0, Math.PI*2);
+        ctx.strokeStyle = `rgba(${r},${g},${b},0.40)`;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+  }
+
+  // Candidates
+  candidates.forEach((c, i) => {
+    const [px, py] = toCanvas(c.x, c.y);
+    const color = CAND_COLORS[i % CAND_COLORS.length];
+    ctx.shadowColor = 'rgba(0,0,0,0.22)'; ctx.shadowBlur = 7;
+    ctx.beginPath(); ctx.arc(px, py, CAND_R, 0, Math.PI*2);
+    ctx.fillStyle = color; ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'white'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = 'white';
+    ctx.font = 'bold 13px Georgia, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(CAND_LABELS[i], px, py);
+  });
+
+  // Voters
+  voters.forEach((v, i) => {
+    const [px, py] = toCanvas(v.x, v.y);
+    const isHov = hoverTarget?.type === 'voter' && hoverTarget?.index === i;
+    ctx.shadowColor = 'rgba(0,0,0,0.15)'; ctx.shadowBlur = 4;
+    ctx.beginPath(); ctx.arc(px, py, VOTER_R, 0, Math.PI*2);
+    ctx.fillStyle = isHov ? '#1a1a1a' : '#555'; ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'white'; ctx.lineWidth = 2; ctx.stroke();
+    // Label — flip side if near right edge
+    const nearRight = v.x > 0.86;
+    ctx.fillStyle = isHov ? '#111' : '#444';
+    ctx.font = (isHov ? 'bold ' : '') + '11px Georgia, serif';
+    ctx.textAlign = nearRight ? 'right' : 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`V${i+1}`, nearRight ? px - VOTER_R - 3 : px + VOTER_R + 4, py);
+  });
+}
+
+// ── Panel ──────────────────────────────────────────────────────────────────
+function updatePanel() {
+  const panel = document.getElementById('right-panel');
+
+  if (candidates.length === 0 && voters.length === 0) {
+    panel.innerHTML = `<div class="panel-card"><div class="panel-hint">Select <strong>Add Candidate</strong> and click on the canvas to place candidates, then switch to <strong>Add Voter</strong> and click to place voters.</div></div>`;
+    return;
+  }
+
+  let html = '';
+
+  // Rankings card
+  html += `<div class="panel-card"><div class="panel-title">Voter Rankings</div>`;
+  if (candidates.length === 0) {
+    html += `<div class="panel-hint">Place candidates first.</div>`;
+  } else if (voters.length === 0) {
+    html += `<div class="panel-hint">Switch to <em>Add Voter</em> and click to place voters.</div>`;
+  } else {
+    voters.forEach((v, vi) => {
+      const rankings = getVoterRankings(v);
+      html += `<div class="vrk-row">`;
+      html += `<div class="vrk-label">Voter ${vi+1}</div>`;
+      html += `<div class="vrk-chain">`;
+      rankings.forEach(({ ci }, ri) => {
+        if (ri > 0) html += `<span class="rk-arrow">›</span>`;
+        const color = CAND_COLORS[ci % CAND_COLORS.length];
+        html += `<span class="c-chip" style="background:${color}">${CAND_LABELS[ci]}</span>`;
+      });
+      html += `</div></div>`;
+    });
+  }
+  html += `</div>`;
+
+  // Pairwise + Condorcet card
+  if (candidates.length >= 2 && voters.length >= 1) {
+    const pw = getPairwise();
+    html += `<div class="panel-card"><div class="panel-title">Pairwise Results</div>`;
+
+    pw.pairs.forEach(({ i, j, wi, wj, winner }) => {
+      const [ci, cj] = [CAND_LABELS[i], CAND_LABELS[j]];
+      const [ki, kj] = [CAND_COLORS[i % CAND_COLORS.length], CAND_COLORS[j % CAND_COLORS.length]];
+      html += `<div class="pw-row">`;
+      html += `<span class="c-chip-sm" style="background:${ki}">${ci}</span>`;
+      html += `<span style="font-size:11px;color:#ccc">vs</span>`;
+      html += `<span class="c-chip-sm" style="background:${kj}">${cj}</span>`;
+      if (winner !== null) {
+        const wl = CAND_LABELS[winner], wk = CAND_COLORS[winner % CAND_COLORS.length];
+        const score = winner === i ? `${wi}–${wj}` : `${wj}–${wi}`;
+        html += `<span style="font-size:12px;color:#333"><span style="font-weight:bold;color:${wk}">${wl}</span> wins <span class="pw-score">(${score})</span></span>`;
+      } else {
+        html += `<span class="pw-score">Tie (${wi}–${wj})</span>`;
+      }
+      html += `</div>`;
+    });
+
+    // Condorcet result
+    html += `<div class="cond-result">`;
+    if (pw.condorcetWinner !== null) {
+      const wi = pw.condorcetWinner;
+      const wl = CAND_LABELS[wi], wk = CAND_COLORS[wi % CAND_COLORS.length];
+      const losers = pw.beats[wi].map(li => CAND_LABELS[li]).join(', ');
+      html += `<span class="cond-winner-txt">✓ Condorcet Winner: <span class="c-chip-sm" style="background:${wk};vertical-align:middle">${wl}</span> ${wl}</span>`;
+      html += `<div class="cond-note">Beats ${losers} in every head-to-head.</div>`;
+    } else {
+      // find a 3-cycle
+      let cy = null;
+      outer: for (const a of [...Array(pw.n).keys()])
+        for (const b of pw.beats[a])
+          for (const c of pw.beats[b])
+            if (pw.beats[c].includes(a)) { cy = [a,b,c]; break outer; }
+
+      if (cy) {
+        const arr = `<span class="cy-arr">→</span>`;
+        html += `<span class="cond-cycle-txt">⚠ Condorcet Cycle</span>`;
+        html += `<div class="cond-chain">`;
+        [...cy, cy[0]].forEach((ci, idx) => {
+          if (idx > 0) html += arr;
+          html += `<span class="c-chip-sm" style="background:${CAND_COLORS[ci % CAND_COLORS.length]}">${CAND_LABELS[ci]}</span>`;
+        });
+        html += `<span style="color:#ccc;font-size:11px"> ···</span></div>`;
+      } else {
+        html += `<span class="cond-none-txt">No Condorcet winner</span>`;
+      }
+    }
+    html += `</div></div>`;
+  }
+
+  panel.innerHTML = html;
+}
+
+// ── Refresh ────────────────────────────────────────────────────────────────
+function refresh() { draw(); updatePanel(); syncUndoBtn(); }
+
+// ── Init ───────────────────────────────────────────────────────────────────
+refresh();
+</script>
+</body>
+</html>
